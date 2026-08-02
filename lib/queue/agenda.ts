@@ -1,4 +1,5 @@
 import Agenda from 'agenda'
+import mongoose from 'mongoose'
 
 let agendaInstance: Agenda | null = null
 
@@ -20,13 +21,34 @@ export async function startAgenda() {
   return agenda
 }
 
-export async function schedulePost(postId: string, scheduledAt: Date) {
-  const agenda = getAgenda()
-  const job = await agenda.schedule(scheduledAt, 'generate-and-post', { postId })
-  return job.attrs._id?.toString()
+// Uses the existing Mongoose connection to insert directly — avoids Agenda's
+// own async connection which isn't ready in Next.js API routes.
+export async function schedulePost(postId: string, scheduledAt: Date): Promise<string> {
+  const db = mongoose.connection.db
+  if (!db) throw new Error('MongoDB not connected')
+
+  const id = new mongoose.Types.ObjectId()
+  await db.collection('agendaJobs').insertOne({
+    _id: id,
+    name: 'generate-and-post',
+    data: { postId },
+    type: 'normal',
+    priority: 0,
+    nextRunAt: scheduledAt,
+    lockedAt: null,
+    lastRunAt: null,
+    lastFinishedAt: null,
+    failReason: null,
+    failCount: 0,
+    failedAt: null,
+    lastModifiedBy: null,
+  })
+
+  return id.toString()
 }
 
 export async function cancelJob(jobId: string) {
-  const agenda = getAgenda()
-  await agenda.cancel({ _id: jobId } as Parameters<typeof agenda.cancel>[0])
+  const db = mongoose.connection.db
+  if (!db) return
+  await db.collection('agendaJobs').deleteOne({ _id: new mongoose.Types.ObjectId(jobId) })
 }

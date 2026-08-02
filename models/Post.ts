@@ -15,6 +15,7 @@ export interface IPost extends Document {
   scheduledAt: Date
   status: 'draft' | 'approved' | 'generating' | 'sent' | 'failed'
   agendaJobId?: string
+  imageData?: string
   error?: string
   sentAt?: Date
   createdAt: Date
@@ -40,6 +41,7 @@ const PostSchema = new Schema<IPost>(
       default: 'draft',
     },
     agendaJobId: { type: String },
+    imageData: { type: String },
     error: { type: String },
     sentAt: { type: Date },
   },

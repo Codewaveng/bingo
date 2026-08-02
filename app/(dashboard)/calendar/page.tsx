@@ -71,6 +71,16 @@ export default function CalendarPage() {
   const [selectedPillars, setSelectedPillars] = useState<Pillar[]>(['educational','engagement','value','ragebait'])
   const [voiceType, setVoiceType]             = useState<'personal' | 'brand' | null>(null)
   const [wordLimit, setWordLimit]             = useState(120)
+  const [platform, setPlatform]               = useState<'x' | 'telegram' | 'discord'>('telegram')
+
+  // Manual post state
+  const [showManualModal, setShowManualModal] = useState(false)
+  const [manualPlatform, setManualPlatform]   = useState<'x' | 'telegram' | 'discord'>('telegram')
+  const [manualDate, setManualDate]           = useState('')
+  const [manualTime, setManualTime]           = useState('10:00')
+  const [manualCaption, setManualCaption]     = useState('')
+  const [manualImage, setManualImage]         = useState<string | null>(null)
+  const [savingManual, setSavingManual]       = useState(false)
 
   const loadCalendars = useCallback(async () => {
     const res  = await fetch('/api/calendar')
@@ -127,6 +137,7 @@ export default function CalendarPage() {
           pillars: selectedPillars,
           voiceType,
           wordLimit,
+          platform,
         }),
       })
       const json = await res.json()
@@ -138,6 +149,40 @@ export default function CalendarPage() {
     } finally {
       setGenerating(false)
     }
+  }
+
+  function handleImageFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => setManualImage(reader.result as string)
+    reader.readAsDataURL(file)
+  }
+
+  async function saveManualPost() {
+    if (!manualCaption.trim()) { setError('Caption is required'); return }
+    if (!manualDate) { setError('Select a date'); return }
+    setSavingManual(true); setError('')
+    try {
+      const scheduledAt = new Date(`${manualDate}T${manualTime}:00`)
+      const res = await fetch('/api/posts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          platform: manualPlatform,
+          scheduledAt: scheduledAt.toISOString(),
+          caption: manualCaption,
+          imageData: manualImage,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? 'Failed')
+      setShowManualModal(false)
+      setManualCaption(''); setManualImage(null); setManualDate('')
+      await loadCalendars()
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to save post')
+    } finally { setSavingManual(false) }
   }
 
   async function approveCalendar() {
@@ -210,9 +255,14 @@ export default function CalendarPage() {
           <h1 className="font-display font-800 text-3xl" style={{ color: 'var(--text)' }}>Content Calendar</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>Plan, preview captions, and approve your X posts.</p>
         </div>
-        <button onClick={() => { setVoiceType(null); setShowGenModal(true) }} className="btn-primary" disabled={generating}>
-          {generating ? <DogLoader label="Generating..." /> : <><Plus size={14} /> New calendar</>}
-        </button>
+        <div className="flex gap-2">
+          <button onClick={() => setShowManualModal(true)} className="btn-secondary text-sm">
+            <Plus size={14} /> Add post
+          </button>
+          <button onClick={() => { setVoiceType(null); setShowGenModal(true) }} className="btn-primary" disabled={generating}>
+            {generating ? <DogLoader label="Generating..." /> : <><Plus size={14} /> New calendar</>}
+          </button>
+        </div>
       </div>
 
       {error && <div className="alert-error">{error}</div>}
@@ -221,7 +271,8 @@ export default function CalendarPage() {
       {showGenModal && (
         <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowGenModal(false)}>
           <div className="modal-sheet space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between sticky top-0 pb-3 -mx-1 px-1"
+                 style={{ background: 'var(--bg-card)', zIndex: 1 }}>
               <h2 className="font-display font-700 text-xl" style={{ color: 'var(--text)' }}>Generate calendar</h2>
               <button onClick={() => setShowGenModal(false)} style={{ color: 'var(--text-muted)' }}><XIcon size={18} /></button>
             </div>
@@ -251,6 +302,32 @@ export default function CalendarPage() {
               </div>
             </div>
 
+            {/* Platform */}
+            <div>
+              <label className="label">Platform</label>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { id: 'telegram', label: 'Telegram', sub: 'Group auto-post' },
+                  { id: 'x',        label: 'X / Twitter', sub: 'Auto-tweet' },
+                  { id: 'discord',  label: 'Discord', sub: 'Channel post' },
+                ] as const).map(v => (
+                  <button
+                    key={v.id}
+                    onClick={() => setPlatform(v.id)}
+                    className="text-left px-3 py-3 rounded-xl border transition-all"
+                    style={{
+                      background:  platform === v.id ? 'rgba(245,158,11,0.15)' : 'var(--bg)',
+                      borderColor: platform === v.id ? 'rgba(245,158,11,0.6)'  : 'var(--border)',
+                      color:       platform === v.id ? 'var(--primary)'         : 'var(--text-muted)',
+                    }}
+                  >
+                    <div className="font-semibold text-sm">{v.label}</div>
+                    <div className="text-xs mt-0.5 opacity-70">{v.sub}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Date range */}
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -266,16 +343,20 @@ export default function CalendarPage() {
             {/* Posts per day */}
             <div>
               <label className="label">Posts per day</label>
-              <div className="flex gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 {[1, 2, 3].map(n => (
-                  <button key={n} onClick={() => setPostsPerDay(n)}
-                          className="flex-1 py-2.5 rounded-xl text-sm font-semibold border transition-all"
-                          style={{
-                            background:  postsPerDay === n ? 'rgba(245,158,11,0.15)' : 'var(--bg)',
-                            borderColor: postsPerDay === n ? 'rgba(245,158,11,0.5)'  : 'var(--border)',
-                            color:       postsPerDay === n ? 'var(--primary)'         : 'var(--text-muted)',
-                          }}>
-                    {n} post{n > 1 ? 's' : ''}
+                  <button
+                    type="button"
+                    key={n}
+                    onClick={() => setPostsPerDay(n)}
+                    className="py-3 rounded-xl text-sm font-semibold border transition-all"
+                    style={{
+                      background:  postsPerDay === n ? 'rgba(245,158,11,0.2)' : 'var(--bg)',
+                      borderColor: postsPerDay === n ? 'var(--primary)'        : 'var(--border)',
+                      color:       postsPerDay === n ? 'var(--primary)'        : 'var(--text-muted)',
+                      boxShadow:   postsPerDay === n ? '0 0 0 1px var(--primary)' : 'none',
+                    }}>
+                    {n} {n === 1 ? 'post' : 'posts'}
                   </button>
                 ))}
               </div>
@@ -287,9 +368,9 @@ export default function CalendarPage() {
               <div className="space-y-2">
                 {Array.from({ length: postsPerDay }).map((_, i) => (
                   <div key={i} className="flex items-center gap-3">
-                    <span className="text-xs font-semibold w-16 shrink-0"
+                    <span className="text-xs font-semibold w-14 shrink-0 text-right"
                           style={{ color: 'var(--text-muted)' }}>
-                      Post {i + 1}
+                      Slot {i + 1}
                     </span>
                     <input type="time" className="input flex-1"
                            value={postTimes[i] ?? '10:00'}
@@ -486,6 +567,100 @@ export default function CalendarPage() {
             <div className="flex gap-3 pt-1">
               <button onClick={savePostEdit} className="btn-primary"><Check size={14} /> Save</button>
               <button onClick={() => setEditPost(null)} className="btn-secondary">Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Manual post modal ── */}
+      {showManualModal && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setShowManualModal(false)}>
+          <div className="modal-sheet space-y-5">
+            <div className="flex items-center justify-between sticky top-0 pb-3 -mx-1 px-1"
+                 style={{ background: 'var(--bg-card)', zIndex: 1 }}>
+              <h3 className="font-display font-700 text-xl" style={{ color: 'var(--text)' }}>Add post manually</h3>
+              <button type="button" onClick={() => setShowManualModal(false)} style={{ color: 'var(--text-muted)' }}><XIcon size={18} /></button>
+            </div>
+
+            {/* Platform */}
+            <div>
+              <label className="label">Platform</label>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { id: 'telegram', label: 'Telegram' },
+                  { id: 'x',        label: 'X / Twitter' },
+                  { id: 'discord',  label: 'Discord' },
+                ] as const).map(v => (
+                  <button
+                    type="button"
+                    key={v.id}
+                    onClick={() => setManualPlatform(v.id)}
+                    className="py-2.5 rounded-xl text-sm font-semibold border transition-all"
+                    style={{
+                      background:  manualPlatform === v.id ? 'rgba(245,158,11,0.2)' : 'var(--bg)',
+                      borderColor: manualPlatform === v.id ? 'var(--primary)'        : 'var(--border)',
+                      color:       manualPlatform === v.id ? 'var(--primary)'        : 'var(--text-muted)',
+                      boxShadow:   manualPlatform === v.id ? '0 0 0 1px var(--primary)' : 'none',
+                    }}>
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Schedule */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="label">Date</label>
+                <input type="date" className="input" value={manualDate} onChange={e => setManualDate(e.target.value)} />
+              </div>
+              <div>
+                <label className="label">Time</label>
+                <input type="time" className="input" value={manualTime} onChange={e => setManualTime(e.target.value)} />
+              </div>
+            </div>
+
+            {/* Caption */}
+            <div>
+              <label className="label">Caption / Text</label>
+              <textarea
+                className="input min-h-[120px] resize-none"
+                placeholder="Write your post here..."
+                value={manualCaption}
+                onChange={e => setManualCaption(e.target.value)}
+              />
+            </div>
+
+            {/* Image upload (optional) */}
+            <div>
+              <label className="label">Image <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>(optional)</span></label>
+              {manualImage ? (
+                <div className="relative">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={manualImage} alt="preview" className="w-full rounded-xl object-cover max-h-48" />
+                  <button
+                    type="button"
+                    onClick={() => setManualImage(null)}
+                    className="absolute top-2 right-2 p-1.5 rounded-lg"
+                    style={{ background: 'rgba(0,0,0,0.6)', color: '#fff' }}>
+                    <XIcon size={14} />
+                  </button>
+                </div>
+              ) : (
+                <label className="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed cursor-pointer py-6 transition-colors"
+                       style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                  <Plus size={20} />
+                  <span className="text-sm">Click to upload image</span>
+                  <input type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
+                </label>
+              )}
+            </div>
+
+            <div className="flex gap-3 pt-1">
+              <button type="button" onClick={saveManualPost} disabled={savingManual} className="btn-primary flex-1 justify-center">
+                {savingManual ? <DogLoader label="Scheduling..." /> : <><Check size={14} /> Schedule post</>}
+              </button>
+              <button type="button" onClick={() => setShowManualModal(false)} className="btn-secondary">Cancel</button>
             </div>
           </div>
         </div>

@@ -42,6 +42,7 @@ export async function POST(req: NextRequest) {
       postsPerDay = 1,
       voiceType = 'personal',
       wordLimit = 120,
+      platform = 'x',
     } = body
 
     const preferredTime = Array.isArray(postTimes) ? postTimes[0] : postTimes
@@ -70,7 +71,7 @@ export async function POST(req: NextRequest) {
       tone: workspace.tone,
       goals: workspace.goals,
       frequency: totalPosts,
-      platforms: ['x'],
+      platforms: [platform],
       strategy: workspace.strategy,
       weekStart,
       pillars,
@@ -106,7 +107,7 @@ export async function POST(req: NextRequest) {
         return {
           workspaceId: workspace._id,
           calendarWeekId: calendar._id,
-          platform: 'x',
+          platform,
           topic: p.topic,
           contentBrief: p.contentBrief,
           imagePrompt: p.imagePrompt,

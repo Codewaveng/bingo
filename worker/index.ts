@@ -6,15 +6,19 @@
  *   - Discord bot gateway connection
  */
 
+import * as dotenv from 'dotenv'
+import * as path from 'path'
+dotenv.config({ path: path.resolve(process.cwd(), '.env.local') })
+
 import mongoose from 'mongoose'
 import Agenda, { Job } from 'agenda'
 import { Client, GatewayIntentBits, AttachmentBuilder } from 'discord.js'
-import { Telegraf } from 'telegraf'
+import { sendTextToGroup, sendPhotoToGroup } from '../lib/telegram/client'
+import { postToX } from '../lib/twitter/client'
 
 // ── Env check ──────────────────────────────────────────────────────────────────
 const {
   MONGODB_URI,
-  TELEGRAM_BOT_TOKEN,
   DISCORD_BOT_TOKEN,
   DEEPSEEK_API_KEY,
   OPENAI_API_KEY,
@@ -56,17 +60,18 @@ async function generateCaption(topic: string, contentBrief: string, tone: string
 }
 
 async function generateImage(prompt: string): Promise<Buffer> {
-  const res = await openaiClient.images.generate({
-    model: 'dall-e-3',
-    prompt,
-    n: 1,
-    size: '1024x1024',
-    quality: 'standard',
-  })
-  const url = res.data?.[0]?.url
-  if (!url) throw new Error('No image URL returned from DALL-E 3')
-  const imgRes = await axios.get(url, { responseType: 'arraybuffer', timeout: 30000 })
-  return Buffer.from(imgRes.data)
+  for (const model of ['dall-e-3', 'dall-e-2'] as const) {
+    try {
+      const res = await openaiClient.images.generate({ model, prompt, n: 1, size: '1024x1024' })
+      const url = res.data?.[0]?.url
+      if (!url) continue
+      const imgRes = await axios.get(url, { responseType: 'arraybuffer', timeout: 30000 })
+      return Buffer.from(imgRes.data)
+    } catch {
+      if (model === 'dall-e-2') throw new Error('Image generation unavailable')
+    }
+  }
+  throw new Error('Image generation unavailable')
 }
 
 // ── Mongoose models (inline to avoid Next.js imports) ─────────────────────────
@@ -80,6 +85,7 @@ const PostSchema = new Schema(
     topic: String,
     contentBrief: String,
     imagePrompt: String,
+    imageData: String,
     caption: String,
     scheduledAt: Date,
     status: { type: String, default: 'draft' },
@@ -127,14 +133,12 @@ async function postToDiscord(channelId: string, caption: string, imageBuffer: Bu
 }
 
 // ── Telegram client ────────────────────────────────────────────────────────────
-function getTelegramBot(): Telegraf {
-  if (!TELEGRAM_BOT_TOKEN) throw new Error('TELEGRAM_BOT_TOKEN not set')
-  return new Telegraf(TELEGRAM_BOT_TOKEN)
-}
-
-async function postToTelegram(chatId: string, caption: string, imageBuffer: Buffer) {
-  const bot = getTelegramBot()
-  await bot.telegram.sendPhoto(chatId, { source: imageBuffer }, { caption, parse_mode: 'Markdown' })
+async function postToTelegram(chatId: string, caption: string, imageBuffer: Buffer | null) {
+  if (imageBuffer) {
+    await sendPhotoToGroup(chatId, imageBuffer, caption)
+  } else {
+    await sendTextToGroup(chatId, caption)
+  }
 }
 
 // ── Main job handler ───────────────────────────────────────────────────────────
@@ -144,7 +148,8 @@ async function handleGenerateAndPost(job: Job) {
 
   const post = await Post.findById(postId)
   if (!post) {
-    console.warn(`[worker] Post ${postId} not found`)
+    console.warn(`[worker] Post ${postId} not found — removing stale job`)
+    await job.remove()
     return
   }
 
@@ -160,47 +165,37 @@ async function handleGenerateAndPost(job: Job) {
     const workspace = await Workspace.findById(post.workspaceId)
     if (!workspace) throw new Error('Workspace not found')
 
-    // Generate caption
-    const caption = await generateCaption(
-      post.topic,
-      post.contentBrief || post.topic,
-      workspace.tone || 'professional',
-      post.platform
-    )
+    const isManual = !!post.caption
 
-    // Generate image
-    const imagePrompt = post.imagePrompt || `Professional image about: ${post.topic}`
-    const imageBuffer = await generateImage(imagePrompt)
+    // Caption: use existing (manual) or generate with AI
+    const caption = isManual
+      ? post.caption
+      : await generateCaption(post.topic, post.contentBrief || post.topic, workspace.tone || 'professional', post.platform)
+
+    // Image: use uploaded base64 (manual), generate with AI, or skip
+    let imageBuffer: Buffer | null = null
+    if (post.imageData) {
+      const base64 = post.imageData.replace(/^data:image\/\w+;base64,/, '')
+      imageBuffer = Buffer.from(base64, 'base64')
+    } else if (post.imagePrompt) {
+      try {
+        imageBuffer = await generateImage(post.imagePrompt)
+      } catch (imgErr) {
+        console.warn(`[worker] Image generation failed — sending text only:`, (imgErr as Error).message)
+      }
+    }
 
     // Post to platform
     if (post.platform === 'telegram') {
       const channelId = workspace.platforms?.telegram?.channelId
-      if (!channelId) throw new Error('Telegram channel ID not configured')
+      if (!channelId) throw new Error('Telegram channel ID not configured in workspace settings')
       await postToTelegram(channelId, caption, imageBuffer)
     } else if (post.platform === 'discord') {
       const channelId = workspace.platforms?.discord?.channelId
       if (!channelId) throw new Error('Discord channel ID not configured')
-      await postToDiscord(channelId, caption, imageBuffer, post.topic)
+      await postToDiscord(channelId, caption, imageBuffer ?? Buffer.alloc(0), post.topic)
     } else if (post.platform === 'x') {
-      // Send to user's personal Telegram for manual posting
-      const user = await User.findOne({ workspaceId: post.workspaceId })
-      const chatId = user?.telegramChatId
-      if (!chatId) throw new Error('User Telegram Chat ID not configured for X posts')
-
-      const bot = getTelegramBot()
-      await bot.telegram.sendPhoto(
-        chatId,
-        { source: imageBuffer },
-        {
-          caption: `📱 *Post for X (Twitter)*\n\n${caption}`,
-          parse_mode: 'Markdown',
-        }
-      )
-      await bot.telegram.sendMessage(
-        chatId,
-        `⏰ Scheduled for: ${new Date(post.scheduledAt).toLocaleString()}\n\n_Post this manually on X._`,
-        { parse_mode: 'Markdown' }
-      )
+      await postToX(caption, imageBuffer ?? undefined)
     }
 
     post.caption = caption
@@ -237,21 +232,18 @@ async function main() {
   await agenda.start()
   console.log('[worker] Agenda started')
 
-  // Start Discord bot
+  // Start Discord bot (optional — skip if token not configured)
   if (DISCORD_BOT_TOKEN) {
-    const client = getDiscordClient()
-
-    client.once('ready', () => {
-      console.log(`[worker] Discord bot ready as ${client.user?.tag}`)
-    })
-
-    client.on('error', (err) => {
-      console.error('[worker] Discord error:', err.message)
-    })
-
-    await client.login(DISCORD_BOT_TOKEN)
+    try {
+      const client = getDiscordClient()
+      client.once('ready', () => console.log(`[worker] Discord bot ready as ${client.user?.tag}`))
+      client.on('error', (err) => console.error('[worker] Discord error:', err.message))
+      await client.login(DISCORD_BOT_TOKEN)
+    } catch (err) {
+      console.warn('[worker] Discord bot failed to start (skipping):', (err as Error).message)
+    }
   } else {
-    console.warn('[worker] DISCORD_BOT_TOKEN not set, Discord bot disabled')
+    console.log('[worker] Discord not configured — skipping')
   }
 
   // Graceful shutdown

@@ -2,14 +2,17 @@
 
 import { useState, useEffect } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
-import { PawPrint, Send, Check, ExternalLink } from 'lucide-react'
+import { PawPrint, Send, Check, ExternalLink, Users } from 'lucide-react'
 import DogLoader from '@/components/DogLoader'
 
 export default function ConnectPage() {
   const { user, refresh } = useAuth()
 
   const [telegramChatId, setTelegramChatId] = useState('')
+  const [groupId, setGroupId]               = useState('')
+  const [xConnected, setXConnected]         = useState(false)
   const [saving, setSaving]                 = useState(false)
+  const [savingGroup, setSavingGroup]       = useState(false)
   const [registering, setRegistering]       = useState(false)
   const [message, setMessage]               = useState('')
   const [error, setError]                   = useState('')
@@ -17,10 +20,21 @@ export default function ConnectPage() {
   const BOT_USERNAME = 'bingooaibot'
 
   useEffect(() => {
-    if (user) setTelegramChatId(user.telegramChatId ?? '')
+    if (!user) return
+    setTelegramChatId(user.telegramChatId ?? '')
+    fetch('/api/workspace')
+      .then(r => r.json())
+      .then(json => {
+        setGroupId(json.data?.platforms?.telegram?.channelId ?? '')
+      })
+      .catch(() => {})
+    fetch('/api/x/status')
+      .then(r => r.json())
+      .then(j => setXConnected(!!j.connected))
+      .catch(() => {})
   }, [user])
 
-  async function save() {
+  async function saveChatId() {
     setSaving(true)
     setMessage('')
     setError('')
@@ -28,18 +42,37 @@ export default function ConnectPage() {
       const res = await fetch('/api/workspace', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          telegramChatId,
-          platforms: { x: { enabled: true }, telegram: { enabled: false }, discord: { enabled: false } },
-        }),
+        body: JSON.stringify({ telegramChatId }),
       })
       if (!res.ok) throw new Error('Failed to save')
       await refresh()
-      setMessage('Saved! Bingo knows where to send your posts.')
+      setMessage('Personal Chat ID saved.')
     } catch {
       setError('Failed to save settings')
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function saveGroup() {
+    setSavingGroup(true)
+    setMessage('')
+    setError('')
+    try {
+      const res = await fetch('/api/workspace', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          'platforms.telegram.channelId': groupId.trim(),
+          'platforms.telegram.enabled': !!groupId.trim(),
+        }),
+      })
+      if (!res.ok) throw new Error('Failed to save')
+      setMessage('Telegram group saved! Posts will auto-send here.')
+    } catch {
+      setError('Failed to save group settings')
+    } finally {
+      setSavingGroup(false)
     }
   }
 
@@ -64,33 +97,61 @@ export default function ConnectPage() {
       <div>
         <h1 className="font-display font-800 text-3xl" style={{ color: 'var(--text)' }}>Pack Setup</h1>
         <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-          Connect your Telegram so Bingo can send you ready-to-post X drafts.
+          Connect your Telegram so Bingo can auto-post to your group on schedule.
         </p>
       </div>
 
       {message && <div className="alert-success flex items-center gap-2"><Check size={15} /> {message}</div>}
       {error   && <div className="alert-error">{error}</div>}
 
-      {/* How it works */}
-      <div className="card space-y-3" style={{ borderColor: 'rgba(245,158,11,0.2)', background: 'rgba(245,158,11,0.04)' }}>
-        <h2 className="font-display font-700" style={{ color: 'var(--primary)' }}>How posting works</h2>
-        <ol className="space-y-2 text-sm" style={{ color: 'var(--text-muted)' }}>
-          {[
-            'Bingo generates your X post at the scheduled time',
-            'It sends you the caption + image prompt on Telegram',
-            'You copy it and post manually on X',
-          ].map((s, i) => (
-            <li key={i} className="flex items-start gap-3">
-              <span className="font-display font-700 shrink-0" style={{ color: 'var(--primary)' }}>
-                {i + 1}.
-              </span>
-              {s}
-            </li>
-          ))}
-        </ol>
+      {/* Telegram Group — auto-posting */}
+      <div className="card space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center"
+               style={{ background: 'rgba(14,165,233,0.15)' }}>
+            <Users size={18} style={{ color: '#38bdf8' }} />
+          </div>
+          <div>
+            <h2 className="font-display font-700 text-lg" style={{ color: 'var(--text)' }}>Telegram Group</h2>
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Auto-posts your approved content directly to the group
+            </p>
+          </div>
+          {groupId && (
+            <span className="ml-auto badge bg-emerald-500/20 text-emerald-300 border-emerald-500/30">
+              <Check size={10} className="mr-1" /> Connected
+            </span>
+          )}
+        </div>
+
+        <div className="rounded-xl p-4 space-y-2 text-sm"
+             style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}>
+          <p className="font-semibold" style={{ color: 'var(--text)' }}>How to get your group ID:</p>
+          <ol className="space-y-1.5 list-decimal list-inside" style={{ color: 'var(--text-muted)' }}>
+            <li>Forward any message from the group to <span className="font-semibold" style={{ color: 'var(--primary)' }}>@userinfobot</span> on Telegram</li>
+            <li>It replies with the group ID — it starts with <code className="px-1.5 py-0.5 rounded text-xs" style={{ background: 'var(--border)' }}>-100...</code></li>
+            <li>Paste it below and save</li>
+          </ol>
+        </div>
+
+        <div>
+          <label className="label">Group Chat ID</label>
+          <input
+            className="input"
+            placeholder="e.g. -1003348513658"
+            value={groupId}
+            onChange={e => setGroupId(e.target.value)}
+          />
+        </div>
+
+        <button onClick={saveGroup} disabled={savingGroup} className="btn-primary">
+          {savingGroup
+            ? <DogLoader label="Saving..." />
+            : <><PawPrint size={14} /> Save Group</>}
+        </button>
       </div>
 
-      {/* Telegram setup */}
+      {/* Personal Telegram — X post drafts */}
       <div className="card space-y-5">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl flex items-center justify-center"
@@ -98,9 +159,9 @@ export default function ConnectPage() {
             <Send size={18} style={{ color: '#38bdf8' }} />
           </div>
           <div>
-            <h2 className="font-display font-700 text-lg" style={{ color: 'var(--text)' }}>Telegram</h2>
+            <h2 className="font-display font-700 text-lg" style={{ color: 'var(--text)' }}>Personal Telegram</h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Receives your X post drafts + calendar notifications
+              Receives X post drafts in your Saved Messages
             </p>
           </div>
           {user?.telegramChatId && (
@@ -110,13 +171,12 @@ export default function ConnectPage() {
           )}
         </div>
 
-        {/* Steps */}
         <div className="rounded-xl p-4 space-y-2 text-sm"
              style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}>
-          <p className="font-semibold" style={{ color: 'var(--text)' }}>Get your Chat ID:</p>
+          <p className="font-semibold" style={{ color: 'var(--text)' }}>Get your personal Chat ID:</p>
           <ol className="space-y-1.5 list-decimal list-inside" style={{ color: 'var(--text-muted)' }}>
             <li>
-              Open Telegram and message{' '}
+              Message{' '}
               <a href={`https://t.me/${BOT_USERNAME}`} target="_blank" rel="noreferrer"
                  className="font-semibold inline-flex items-center gap-1"
                  style={{ color: 'var(--primary)' }}>
@@ -124,25 +184,22 @@ export default function ConnectPage() {
               </a>
             </li>
             <li>Send <code className="px-1.5 py-0.5 rounded text-xs" style={{ background: 'var(--border)' }}>/start</code></li>
-            <li>Bingo replies with your Chat ID — copy it below</li>
+            <li>Copy the Chat ID it replies with</li>
           </ol>
         </div>
 
         <div>
-          <label className="label">Your Telegram Chat ID</label>
+          <label className="label">Your Personal Chat ID</label>
           <input
             className="input"
             placeholder="e.g. 123456789"
             value={telegramChatId}
             onChange={e => setTelegramChatId(e.target.value)}
           />
-          <p className="text-xs mt-1.5" style={{ color: 'var(--text-dim)' }}>
-            This is your personal ID, not a channel. Bingo sends post drafts here.
-          </p>
         </div>
 
         <div className="flex gap-3">
-          <button onClick={save} disabled={saving} className="btn-primary">
+          <button onClick={saveChatId} disabled={saving} className="btn-primary">
             {saving
               ? <DogLoader label="Saving..." />
               : <><PawPrint size={14} /> Save Chat ID</>}
@@ -153,20 +210,51 @@ export default function ConnectPage() {
         </div>
       </div>
 
-      {/* X note */}
-      <div className="card flex items-start gap-4">
-        <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-display font-800 text-sm"
-             style={{ background: 'rgba(255,255,255,0.06)', color: 'var(--text)' }}>
-          X
+      {/* X / Twitter — auto-posting */}
+      <div className="card space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-display font-800 text-sm"
+               style={{ background: 'rgba(255,255,255,0.06)', color: 'var(--text)' }}>
+            X
+          </div>
+          <div>
+            <h2 className="font-display font-700 text-lg" style={{ color: 'var(--text)' }}>X / Twitter</h2>
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Auto-posts directly to your delegated X account
+            </p>
+          </div>
+          {xConnected && (
+            <span className="ml-auto badge bg-emerald-500/20 text-emerald-300 border-emerald-500/30">
+              <Check size={10} className="mr-1" /> Configured
+            </span>
+          )}
         </div>
-        <div>
-          <h2 className="font-display font-700 text-lg" style={{ color: 'var(--text)' }}>X / Twitter</h2>
-          <p className="text-sm mt-1" style={{ color: 'var(--text-muted)' }}>
-            X posting is always enabled. Drafts are delivered to your Telegram for manual posting.
-            The X API costs $100/month so we keep it manual — you get the draft, you post it in one tap.
+
+        <div className="rounded-xl p-4 space-y-2 text-sm"
+             style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}>
+          <p className="font-semibold" style={{ color: 'var(--text)' }}>Get your X API credentials:</p>
+          <ol className="space-y-1.5 list-decimal list-inside" style={{ color: 'var(--text-muted)' }}>
+            <li>Go to <span className="font-semibold" style={{ color: 'var(--primary)' }}>developer.x.com</span> → sign in with the delegated account</li>
+            <li>Create a project + app → set permissions to <strong>Read and Write</strong></li>
+            <li>Generate <strong>API Key & Secret</strong> and <strong>Access Token & Secret</strong></li>
+            <li>Paste all four values in your <code className="px-1.5 py-0.5 rounded text-xs" style={{ background: 'var(--border)' }}>.env.local</code> file</li>
+          </ol>
+          <div className="mt-3 rounded-lg p-3 text-xs font-mono" style={{ background: 'var(--border)' }}>
+            X_API_KEY=...<br/>
+            X_API_SECRET=...<br/>
+            X_ACCESS_TOKEN=...<br/>
+            X_ACCESS_SECRET=...
+          </div>
+          <p className="text-xs pt-1" style={{ color: 'var(--text-dim)' }}>
+            These go in .env.local, not in the database. Restart the worker after adding them.
           </p>
         </div>
+
+        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          The free X API tier allows up to 500 posts/month — enough for daily scheduling.
+        </p>
       </div>
     </div>
   )
 }
+

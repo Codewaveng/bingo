@@ -379,12 +379,14 @@ h1, h2, h3, h4, h5, h6, .font-display {
 .modal-sheet {
   width: 100%;
   max-width: 32rem;
-  max-height: 92vh;
+  max-height: 90dvh;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 20px 20px 0 0;
-  padding: 20px 16px 32px;
+  padding: 20px 16px env(safe-area-inset-bottom, 32px);
+  padding-bottom: max(32px, env(safe-area-inset-bottom));
   animation: slideUp 0.25s cubic-bezier(0.4,0,0.2,1);
 }
 
